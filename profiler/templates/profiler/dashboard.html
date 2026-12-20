@@ -1,0 +1,421 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TachyonPulse — Zero-Overhead Async &amp; Thread Profiler</title>
+  <link rel="stylesheet" href="{% static 'profiler/css/dashboard.css' %}">
+</head>
+<body>
+<div class="app-shell">
+  <!-- Sidebar -->
+  <aside class="sidebar">
+    <div class="logo">
+      <div class="logo-mark">T</div>
+      <div>
+        <div class="logo-title">TachyonPulse</div>
+        <div class="logo-sub">Python {{ python_version }} APM</div>
+      </div>
+    </div>
+
+    <nav class="nav">
+      <button class="nav-btn active" data-tab="overview">
+        <span>Overview &amp; Flamegraph</span>
+      </button>
+      <button class="nav-btn" data-tab="live">
+        <span>Live Stream (WS 2s)</span>
+        <span class="nav-badge live" id="badge-live" style="display:none">LIVE</span>
+      </button>
+      <button class="nav-btn" data-tab="diff">
+        <span>Differential Analysis</span>
+      </button>
+      <button class="nav-btn" data-tab="blockers">
+        <span>Event-Loop Blockers</span>
+        <span class="nav-badge danger" id="badge-blockers">0</span>
+      </button>
+      <button class="nav-btn" data-tab="hung">
+        <span>Hung Snapshots</span>
+        <span class="nav-badge" id="badge-hung">0</span>
+      </button>
+      <button class="nav-btn" data-tab="benchmark">
+        <span>Overhead Audit (&lt;2%)</span>
+      </button>
+      <button class="nav-btn" data-tab="simulator">
+        <span>Target Simulator</span>
+      </button>
+    </nav>
+
+    <div class="sidebar-footer">
+      <div class="status-row">
+        <span><span class="dot {% if tachyon_available %}green{% else %}amber{% endif %}"></span>Tachyon PEP 799</span>
+        <span class="mono">{% if tachyon_available %}READY{% else %}OFF{% endif %}</span>
+      </div>
+      <div class="status-row">
+        <span><span class="dot {% if sys_monitoring_available %}green{% else %}red{% endif %}"></span>sys.monitoring</span>
+        <span class="mono">{% if sys_monitoring_available %}PEP 669{% else %}N/A{% endif %}</span>
+      </div>
+      <div class="status-row">
+        <span><span class="dot red" id="sim-dot"></span>Simulator</span>
+        <span class="mono" id="sim-pid-label">—</span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main Workspace -->
+  <main class="main">
+    <div class="topbar">
+      <div>
+        <h1 class="page-title">Production Async &amp; Thread Profiler</h1>
+        <p class="page-sub">Attach externally to live Python PIDs with zero code changes, detect event-loop blockers, and diff p99 regressions.</p>
+      </div>
+      <div class="topbar-actions">
+        <button class="btn btn-amber" id="btn-load-demo">Load Commit A vs B Demo</button>
+        <button class="btn btn-primary" id="btn-sim-start">Start FastAPI Simulator</button>
+        <button class="btn btn-danger" id="btn-sim-stop" disabled>Stop Simulator</button>
+      </div>
+    </div>
+
+    <!-- KPI Strip -->
+    <div class="kpi-grid">
+      <div class="card" style="margin:0">
+        <div class="kpi-label">Snapshots</div>
+        <div class="kpi-value" id="kpi-snapshots">0</div>
+        <div class="kpi-foot">Folded &amp; async-aware</div>
+      </div>
+      <div class="card" style="margin:0">
+        <div class="kpi-label">Diff Reports</div>
+        <div class="kpi-value" id="kpi-diffs">0</div>
+        <div class="kpi-foot">Before / After comparisons</div>
+      </div>
+      <div class="card" style="margin:0">
+        <div class="kpi-label">Loop Blockers</div>
+        <div class="kpi-value" style="color:var(--red)" id="kpi-blockers">0</div>
+        <div class="kpi-foot">Threshold &gt; {{ default_blocker_ms }}ms</div>
+      </div>
+      <div class="card" style="margin:0">
+        <div class="kpi-label">Hung Dumps</div>
+        <div class="kpi-value" style="color:var(--amber)" id="kpi-hung">0</div>
+        <div class="kpi-foot">Post-mortem tracebacks</div>
+      </div>
+    </div>
+
+    <!-- TAB: OVERVIEW & FLAMEGRAPH -->
+    <section class="tab-pane active" id="tab-overview">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Interactive Flamegraph</h2>
+          <div style="display:flex;gap:8px;align-items:center">
+            <span class="mono" style="color:var(--muted);font-size:12px" id="fg-active-label">Select or capture a snapshot</span>
+            <a class="btn btn-sm" id="fg-export-link" href="#" style="display:none">Export HTML</a>
+          </div>
+        </div>
+        <div class="fg-toolbar">
+          <input class="input" id="fg-search" placeholder="Search frame (e.g. json.loads, time.sleep, Task-)..." style="max-width:360px">
+          <button class="btn btn-sm" id="btn-fg-reset">Reset Zoom</button>
+        </div>
+        <div class="fg-canvas" id="main-flamegraph"></div>
+        <div class="fg-legend">
+          <span><i class="fg-swatch" style="background:#ef4444"></i>Event-Loop Blocker</span>
+          <span><i class="fg-swatch" style="background:#38bdf8"></i>Async / Coroutine</span>
+          <span><i class="fg-swatch" style="background:#a78bfa"></i>OS Thread</span>
+          <span><i class="fg-swatch" style="background:#34d399"></i>Python Frame</span>
+          <span><i class="fg-swatch" style="background:#f59e0b"></i>&lt;GC&gt;</span>
+          <span><i class="fg-swatch" style="background:#94a3b8"></i>&lt;native&gt;</span>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">External PID Attachment (Python 3.15 Tachyon)</h2></div>
+          <form id="attach-form">
+            <div class="form-row">
+              <div class="field">
+                <label>Target PID</label>
+                <input class="input mono" id="attach-pid" type="number" placeholder="e.g. 12345" required>
+              </div>
+              <div class="field">
+                <label>Snapshot Label</label>
+                <input class="input" id="attach-label" placeholder="e.g. p99 spike capture">
+              </div>
+              <div class="field">
+                <label>Sampling Rate</label>
+                <select id="attach-rate">
+                  <option value="1khz" selected>1khz (Default)</option>
+                  <option value="500hz">500hz</option>
+                  <option value="2khz">2khz</option>
+                  <option value="5khz">5khz</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Duration (s)</label>
+                <input class="input" id="attach-duration" type="number" step="0.5" min="0.5" max="30" value="3">
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="field">
+                <label>Sampling Mode</label>
+                <select id="attach-mode">
+                  <option value="wall" selected>wall</option>
+                  <option value="cpu">cpu</option>
+                  <option value="gil">gil</option>
+                  <option value="exception">exception</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Async Mode</label>
+                <select id="attach-async-mode">
+                  <option value="running" selected>running</option>
+                  <option value="all">all (incl. waiting)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Commit Tag</label>
+                <input class="input mono" id="attach-commit" placeholder="git sha / tag">
+              </div>
+            </div>
+            <div class="checks">
+              <label><input type="checkbox" id="attach-async-aware" checked> --async-aware (task-based)</label>
+              <label><input type="checkbox" id="attach-all-threads"> --all-threads (-a, sync mode)</label>
+              <label><input type="checkbox" id="attach-native"> --native</label>
+            </div>
+            <button type="submit" class="btn btn-primary" id="btn-attach-submit">Attach &amp; Sample PID</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">Top Hotspot Functions</h2></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Function</th><th>Self</th><th>Total</th><th>Kind</th></tr></thead>
+              <tbody id="hotspot-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Live Python Processes</h2>
+          <button class="btn btn-sm" id="btn-refresh-procs">Refresh PIDs</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>PID</th><th>Role</th><th>Threads</th><th>Memory</th><th>Command</th><th>Action</th></tr></thead>
+            <tbody id="process-table-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">Captured Snapshots</h2></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Label</th><th>PID</th><th>Samples</th><th>Shape</th><th>Blockers</th><th>Top Func</th><th>Actions</th></tr></thead>
+              <tbody id="snapshots-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">Import Folded Stacks</h2></div>
+          <div class="field" style="margin-bottom:10px">
+            <label>Label</label>
+            <input class="input" id="upload-label" placeholder="Imported profile">
+          </div>
+          <div class="field" style="margin-bottom:10px">
+            <label>Folded Stack Text (<code>a;b;c 42</code>)</label>
+            <textarea id="upload-folded" placeholder="[thread:MainThread];asyncio.run;route_api;json.loads 120"></textarea>
+          </div>
+          <button class="btn btn-sm btn-primary" id="btn-upload-snapshot">Import Snapshot</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB: LIVE STREAM -->
+    <section class="tab-pane" id="tab-live">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Real-Time WebSocket Flamegraph Stream (Every 2s)</h2>
+            <div class="mono" style="color:var(--muted);font-size:12px;margin-top:4px" id="live-meta">Stream idle. Click Start Live Stream to begin.</div>
+          </div>
+          <span class="badge b-blue" id="live-conn-badge">IDLE</span>
+        </div>
+        <div class="form-row">
+          <div class="field"><label>Target PID (optional)</label><input class="input mono" id="live-pid" placeholder="Blank = live demo stream"></div>
+          <div class="field">
+            <label>Stream Mode</label>
+            <select id="live-mode">
+              <option value="auto" selected>auto (attach PID or demo)</option>
+              <option value="attach">attach live PID only</option>
+              <option value="demo">demo live stream</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Sampling Rate</label>
+            <select id="live-rate"><option value="1khz" selected>1khz</option><option value="500hz">500hz</option></select>
+          </div>
+        </div>
+        <div class="fg-toolbar">
+          <button class="btn btn-success" id="btn-live-start">Start Live Stream</button>
+          <button class="btn btn-danger" id="btn-live-stop" disabled>Stop Stream</button>
+          <button class="btn btn-sm" id="btn-live-reset">Reset Zoom</button>
+        </div>
+        <div class="fg-canvas" id="live-flamegraph"></div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h2 class="card-title">Live Event-Loop Blocker Alerts</h2></div>
+        <div id="live-alerts"><div style="color:var(--muted);font-size:13px">Waiting for stream frames...</div></div>
+      </div>
+    </section>
+
+    <!-- TAB: DIFFERENTIAL ANALYSIS -->
+    <section class="tab-pane" id="tab-diff">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Compare Two Snapshots (Commit A vs Commit B)</h2>
+          <a class="btn btn-sm" id="diff-export-link" href="#" style="display:none">Export Diff HTML</a>
+        </div>
+        <div class="form-row">
+          <div class="field"><label>Baseline (A)</label><select id="diff-base-select"></select></div>
+          <div class="field"><label>Current (B)</label><select id="diff-curr-select"></select></div>
+          <div class="field"><label>Diff Label</label><input class="input" id="diff-label" placeholder="e.g. Release v1.4 vs v1.5"></div>
+        </div>
+        <button class="btn btn-primary" id="btn-compute-diff">Compute Differential Flamegraph</button>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Differential Flamegraph</h2>
+          <span class="mono" style="color:var(--muted);font-size:12px" id="diff-summary-line">No diff selected.</span>
+        </div>
+        <div class="fg-toolbar">
+          <input class="input" id="diff-search" placeholder="Filter frame..." style="max-width:320px">
+          <button class="btn btn-sm" id="btn-diff-reset">Reset Zoom</button>
+        </div>
+        <div class="fg-canvas" id="diff-flamegraph"></div>
+        <div class="fg-legend">
+          <span><i class="fg-swatch" style="background:#ef4444"></i>CPU / Time Regression (+samples)</span>
+          <span><i class="fg-swatch" style="background:#38bdf8"></i>Improvement (-samples)</span>
+          <span><i class="fg-swatch" style="background:#94a3b8"></i>Unchanged</span>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">Function Regression Table</h2></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Function</th><th>Base</th><th>Curr</th><th>Delta</th><th>Status</th></tr></thead>
+              <tbody id="diff-regressions-body"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">Saved Diff Reports</h2></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Label</th><th>Samples</th><th>Delta</th><th>Top Regression</th><th>Actions</th></tr></thead>
+              <tbody id="diffs-list-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB: EVENT-LOOP BLOCKERS -->
+    <section class="tab-pane" id="tab-blockers">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Event-Loop Blocker Detector (<code>sys.monitoring</code> / PEP 669)</h2>
+            <p class="page-sub">Identifies coroutines holding the asyncio event loop longer than the threshold (e.g. 50ms <code>time.sleep()</code>, sync <code>json.loads()</code>, CPU loops).</p>
+          </div>
+        </div>
+        <div class="fg-toolbar">
+          <label style="font-size:12px;color:var(--muted)">Threshold (ms):</label>
+          <input class="input mono" id="blocker-threshold-input" type="number" value="{{ default_blocker_ms }}" min="5" max="1000" style="width:90px">
+          <button class="btn btn-primary" id="btn-run-probe">Run sys.monitoring Probe</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Severity</th><th>Coroutine</th><th>Blocking Function</th><th>Duration</th><th>Detector</th></tr></thead>
+            <tbody id="blockers-table-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB: HUNG SNAPSHOTS -->
+    <section class="tab-pane" id="tab-hung">
+      <div class="card">
+        <div class="card-header"><h2 class="card-title">Hung-Process Watchdog &amp; One-Shot Post-Mortem Dumps</h2></div>
+        <div class="form-row">
+          <div class="field"><label>Manual Dump PID</label><input class="input mono" id="hung-pid" type="number" placeholder="PID"></div>
+          <div class="field"><label>Health Watchdog Timeout (s)</label><input class="input" id="watchdog-timeout" type="number" step="0.2" value="1.2"></div>
+        </div>
+        <div class="fg-toolbar">
+          <button class="btn btn-primary" id="btn-hung-dump">Capture One-Shot Dump</button>
+          <button class="btn btn-amber" id="btn-watchdog-check">Check Simulator Health (Auto-Dump on Timeout)</button>
+        </div>
+      </div>
+      <div id="hung-list"></div>
+    </section>
+
+    <!-- TAB: OVERHEAD AUDIT -->
+    <section class="tab-pane" id="tab-benchmark">
+      <div class="card">
+        <div class="card-header"><h2 class="card-title">Overhead Audit Lab (Prove Throughput Degradation &lt; 2%)</h2></div>
+        <div class="form-row">
+          <div class="field"><label>Target Endpoint URL</label><input class="input mono" id="bench-url" value="{{ simulator_url }}/api/fast"></div>
+          <div class="field"><label>Duration (s)</label><input class="input" id="bench-duration" type="number" step="0.5" value="2.5"></div>
+          <div class="field"><label>Concurrency</label><input class="input" id="bench-concurrency" type="number" value="8"></div>
+          <div class="field"><label>Sampling Rate</label><select id="bench-rate"><option value="1khz" selected>1khz</option><option value="500hz">500hz</option></select></div>
+        </div>
+        <button class="btn btn-primary" id="btn-run-bench">Run Overhead Audit</button>
+        <div id="bench-bars" style="margin-top:18px"></div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h2 class="card-title">Benchmark History</h2></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Target</th><th>Baseline</th><th>Profiled</th><th>Overhead</th><th>p99 Latency</th><th>Notes</th></tr></thead>
+            <tbody id="benchmarks-table-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB: SIMULATOR -->
+    <section class="tab-pane" id="tab-simulator">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Chaotic FastAPI + Asyncio Target Workload Simulator</h2>
+            <div class="page-sub">Endpoint: <code class="mono">{{ simulator_url }}</code> &bull; Status: <b id="sim-status-text">Stopped</b></div>
+          </div>
+        </div>
+        <p style="color:var(--muted);margin-top:0">Trigger real bottlenecks in the separate FastAPI target process without modifying its code, then attach TachyonPulse to its PID or run the Health Watchdog:</p>
+        <div style="display:flex;gap:10px;flex-wrap:wrap">
+          <button class="btn btn-danger" onclick="window.TP.simTrigger('blocking-sleep')">Hidden 60ms time.sleep()</button>
+          <button class="btn btn-danger" onclick="window.TP.simTrigger('blocking-json')">Rogue Sync json.loads()</button>
+          <button class="btn btn-amber" onclick="window.TP.simTrigger('cpu-spike')">CPU Spike Loop</button>
+          <button class="btn btn-amber" onclick="window.TP.simTrigger('chaos')">Full Chaos Mix</button>
+          <button class="btn" onclick="window.TP.simTrigger('memory-leak')">+2MB Memory Leak</button>
+          <button class="btn" onclick="window.TP.simTrigger('memory-reset')">Reset Memory</button>
+          <button class="btn btn-danger" onclick="window.TP.simTrigger('hang-on')">Enable /health Hang (5s)</button>
+          <button class="btn btn-success" onclick="window.TP.simTrigger('hang-off')">Restore /health</button>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="toast-container" id="toast-container"></div>
+
+<script src="{% static 'profiler/js/flamegraph.js' %}"></script>
+<script src="{% static 'profiler/js/dashboard.js' %}"></script>
+</body>
+</html>
