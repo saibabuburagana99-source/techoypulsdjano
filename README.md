@@ -10,7 +10,7 @@ Built with **Python 3.15** (`profiling.sampling` / Tachyon PEP 799 & `sys.monito
 | **Async-Aware Stack Walking** (`--async-aware` + `-a`) | [stack_parser.py](profiler/stack_parser.py) |
 | **Event-Loop Blocker Detector** (`sys.monitoring`, default `> 20ms`) | [event_loop_monitor.py](profiler/event_loop_monitor.py) + `/api/blockers/run-probe/` |
 | **Differential Flamegraph Compiler** (Before vs After regressions) | [diff_engine.py](profiler/diff_engine.py) (+ optional Rust PyO3 stub in [native_diff/](native_diff/)) |
-| **Live APM Dashboard & WebSockets (2s updates)** | [dashboard.html](profiler/templates/profiler/dashboard.html), [flamegraph.js](profiler/static/profiler/js/flamegraph.js), [websocket_handler.py](profiler/websocket_handler.py) |
+| **Live APM Dashboard & WebSockets (2s updates)** | **React + `d3-flame-graph`:** [frontend/](frontend/) (Vite) <br> **Built-in Django UI:** [dashboard.html](profiler/templates/profiler/dashboard.html), [websocket_handler.py](profiler/websocket_handler.py) |
 | **Target Workload Simulator** (FastAPI + asyncio + worker thread) | [workload_simulator/app.py](workload_simulator/app.py) |
 | **Overhead Audit Benchmark** (`< 2%` degradation check) | [benchmark.py](profiler/benchmark.py), `manage.py tachyon_benchmark` |
 | **Hung-Process Watchdog & Post-Mortem Dumps** | [watchdog.py](profiler/watchdog.py), `manage.py tachyon_dump` |
@@ -42,7 +42,19 @@ Or with standard Django dev server (live view falls back to HTTP polling every 2
 python manage.py runserver 8000
 ```
 
-Open **http://127.0.0.1:8000/** in your browser!
+Open **http://127.0.0.1:8000/** for the built-in Django dashboard!
+
+### Start React + `d3-flame-graph` Frontend (Strict Spec UI)
+
+Keep Django running on port `8000` (above), then in a second terminal:
+
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+
+Open **http://127.0.0.1:5173/** — Vite automatically proxies `/api` and `/ws` directly to Django/uvicorn on port `8000`.
 
 ## CLI Usage
 
