@@ -25,23 +25,24 @@ class Command(BaseCommand):
             all_threads=options["all_threads"],
         )
         if not res.ok:
-            raise CommandError(res.error)
-        summary = res.summary
-        snap = ProfileSnapshot.objects.create(
-            label=options["label"] or f"CLI Attach PID {pid}",
-            pid=pid,
-            command_line=res.command_line,
-            sampling_rate=options["sampling_rate"],
-            duration_s=options["duration"],
-            async_aware=options["async_aware"],
-            all_threads=options["all_threads"],
-            total_samples=summary.get("total_samples", 0),
-            unique_stacks=summary.get("unique_stacks", 0),
-            thread_count=summary.get("thread_count", 0),
-            coroutine_count=summary.get("coroutine_count", 0),
-            blocker_count=summary.get("blocker_count", 0),
-            top_function=summary.get("top_function", ""),
-            folded_stacks=res.folded_stacks,
-            summary_json=summary,
-        )
-        self.stdout.write(self.style.SUCCESS(f"Saved snapshot #{snap.id}: {snap.total_samples} samples, top={snap.top_function}"))
+                    raise CommandError(res.error)
+                summary = res.summary
+                snap = ProfileSnapshot.objects.create(
+                    label=options["label"] or f"CLI Attach PID {pid}",
+                    pid=pid,
+                    command_line=res.command_line,
+                    sampling_rate=options["sampling_rate"],
+                    duration_s=options["duration"],
+                    async_aware=options["async_aware"],
+                    all_threads=options["all_threads"],
+                    total_samples=summary.get("total_samples", 0),
+                    unique_stacks=summary.get("unique_stacks", 0),
+                    thread_count=summary.get("thread_count", 0),
+                    coroutine_count=summary.get("coroutine_count", 0),
+                    blocker_count=summary.get("blocker_count", 0),
+                    top_function=summary.get("top_function", ""),
+                    folded_stacks=res.folded_stacks,
+                    summary_json=summary,
+                )
+                self.stdout.write(self.style.SUCCESS(f"Saved snapshot #{snap.id}: {snap.total_samples} samples, top={snap.top_function}"))
+        
