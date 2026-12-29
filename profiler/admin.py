@@ -14,3 +14,4 @@ admin.site.register(BlockerEvent)
 admin.site.register(DiffReport)
 admin.site.register(HungSnapshot)
 admin.site.register(OverheadBenchmark)
+#ad a exexct project
